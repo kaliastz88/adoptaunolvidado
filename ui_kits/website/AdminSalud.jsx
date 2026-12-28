@@ -15,6 +15,24 @@
 const TIPOS_CUIDADO = ['Vacuna', 'Desparasitación', 'Esterilización', 'Revisión', 'Otro'];
 const ICONO_CUIDADO = { 'Vacuna': 'syringe', 'Desparasitación': 'pill', 'Esterilización': 'scissors', 'Revisión': 'stethoscope', 'Otro': 'clipboard-list' };
 const DIAS_PROXIMOS = 30;
+// Ejemplo del campo «Detalle» según el tipo, para que se entienda qué poner.
+const EJEMPLO_DETALLE = {
+  'Vacuna': 'Ej. Rabia, Séxtuple 2a dosis',
+  'Desparasitación': 'Ej. Interna, externa, Bravecto…',
+  'Esterilización': 'Ej. Clínica o veterinaria',
+  'Revisión': 'Ej. Chequeo general, rayos X…',
+  'Otro': '¿Qué fue?',
+};
+// La esterilización se hace una sola vez: si ya tiene fecha, no hay próxima.
+function esUnicaVez(tipo, fecha) { return tipo === 'Esterilización' && !!fecha; }
+
+// Texto de estado de un registro: «Aplicada: … · Próxima: …», o «no se repite».
+function lineaEstado(r) {
+  const partes = [];
+  partes.push(r.fecha ? `Aplicada: ${window.fechaLegible(r.fecha)}` : 'Sin aplicar todavía');
+  if (r.proxima) partes.push(`Próxima: ${window.fechaLegible(r.proxima)}${r.completado ? ' (atendida)' : ''}`);
+  return partes.join(' · ');
+}
 
 function hoyISO() { return new Date().toISOString().slice(0, 10); }
 function sumarDias(iso, dias) {
@@ -76,7 +94,7 @@ function CuidadoFormModal({ form, setForm, animales, solicitudes, onClose, onGua
     if (!form.animal_id) return setError('Elige a qué perrito corresponde.');
     if (!form.fecha && !form.proxima) return setError('Pon la fecha en que se aplicó, la próxima fecha, o las dos.');
     setGuardando(true); setError('');
-    try { await window.db.guardarCuidado(form); onGuardado(); }
+    try { await window.db.guardarCuidado(esUnicaVez(form.tipo, form.fecha) ? { ...form, proxima: '' } : form); onGuardado(); }
     catch (e) { setError(/health_records/.test(e.message) ? 'Falta crear la tabla de salud: corre supabase/evolutivos-diciembre.sql en Supabase.' : e.message); }
     finally { setGuardando(false); }
   }
@@ -113,17 +131,25 @@ function CuidadoFormModal({ form, setForm, animales, solicitudes, onClose, onGua
             <Select label="Tipo" value={form.tipo} onChange={(e) => set('tipo', e.target.value)} options={TIPOS_CUIDADO} />
           </div>
           <div style={{ flex: 1.4, minWidth: 180 }}>
-            <Input label="Detalle (opcional)" placeholder="Ej. Rabia, Séxtuple 2a dosis" value={form.descripcion} onChange={(e) => set('descripcion', e.target.value)} />
+            <Input label="Detalle (opcional)" placeholder={EJEMPLO_DETALLE[form.tipo]} value={form.descripcion} onChange={(e) => set('descripcion', e.target.value)} />
           </div>
         </div>
         <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
           {campoFecha('fecha', 'Se aplicó el', 'Déjalo vacío si todavía no se aplica.')}
-          {campoFecha('proxima', 'Próxima fecha', 'Cuándo toca la siguiente, o la fecha límite.')}
+          {esUnicaVez(form.tipo, form.fecha) ? null : campoFecha('proxima', 'Próxima fecha (opcional)', 'Déjala vacía si no se repite.')}
         </div>
+        {esUnicaVez(form.tipo, form.fecha) ? (
+          <p style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-secondary)', margin: '-6px 0 0' }}>La esterilización se hace una sola vez: no lleva próxima fecha.</p>
+        ) : (
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: -6 }}>
-          <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-secondary)', alignSelf: 'center' }}>Próxima en:</span>
+          <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-secondary)', alignSelf: 'center' }}>Próxima:</span>
+          <button type="button" onClick={() => set('proxima', '')} style={{
+            border: `1px solid ${form.proxima ? 'var(--border-default)' : 'var(--action-primary)'}`, background: form.proxima ? '#fff' : 'var(--surface-brand-soft)', borderRadius: 999, padding: '4px 10px',
+            fontSize: 'var(--text-2xs)', fontWeight: 600, color: 'var(--action-primary)', cursor: 'pointer', fontFamily: 'var(--font-body)',
+          }}>No se repite</button>
           {atajo('3 semanas', 21)}{atajo('1 mes', 30)}{atajo('3 meses', 91)}{atajo('6 meses', 182)}{atajo('1 año', 365)}
         </div>
+        )}
         <div style={{ background: 'var(--surface-alt)', borderRadius: 'var(--radius-sm)', padding: 14, display: 'flex', flexDirection: 'column', gap: 12 }}>
           <span style={{ fontSize: 'var(--text-sm)', fontWeight: 700, color: 'var(--text-primary)' }}>¿A quién recordarle?</span>
           <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-secondary)', marginTop: -8 }}>
@@ -251,6 +277,7 @@ function SeccionSalud() {
           </div>
           <div style={{ font: 'var(--font-caption)', color: 'var(--text-secondary)', marginTop: 3 }}>
             {c.fecha ? `Aplicada: ${window.fechaLegible(c.fecha)}` : 'Sin aplicar todavía'}
+            {c.fecha && !c.proxima ? <b style={{ color: 'var(--status-success)' }}> · ✓ no se repite</b> : null}
             {contacto.nombre ? ` · Contacto: ${contacto.nombre}` : ''}
           </div>
         </div>
@@ -382,11 +409,12 @@ function SaludDelAnimal({ animalId, pendientes, setPendientes }) {
   async function agregar() {
     if (!nuevo.fecha && !nuevo.proxima) { setError('Pon la fecha en que se aplicó, la próxima, o las dos.'); return; }
     setError('');
+    const registro = esUnicaVez(nuevo.tipo, nuevo.fecha) ? { ...nuevo, proxima: '' } : nuevo;
     if (!animalId) {
-      setPendientes((p) => p.concat({ ...nuevo, _tmp: String(Date.now()) }));
+      setPendientes((p) => p.concat({ ...registro, _tmp: String(Date.now()) }));
     } else {
       setGuardando(true);
-      try { await window.db.guardarCuidado({ ...nuevo, animal_id: animalId }); cargar(); }
+      try { await window.db.guardarCuidado({ ...registro, animal_id: animalId }); cargar(); }
       catch (e) { setError(/health_records/.test(e.message) ? 'Falta crear la tabla de salud: corre supabase/evolutivos-diciembre.sql en Supabase.' : e.message); return; }
       finally { setGuardando(false); }
     }
@@ -434,8 +462,8 @@ function SaludDelAnimal({ animalId, pendientes, setPendientes }) {
                     {r.tipo}{r.descripcion ? ` — ${r.descripcion}` : ''}
                   </div>
                   <div style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-secondary)' }}>
-                    {r.fecha ? `Aplicada: ${window.fechaLegible(r.fecha)}` : 'Sin aplicar'}
-                    {r.proxima ? ` · Próxima: ${window.fechaLegible(r.proxima)}` : ''}
+                    {lineaEstado(r)}
+                    {r.fecha && !r.proxima ? <b style={{ color: 'var(--status-success)' }}> · ✓ no se repite</b> : null}
                     {dias !== null && dias < 0 ? <b style={{ color: 'var(--status-error)' }}> · vencida</b> : null}
                   </div>
                 </div>
@@ -456,28 +484,36 @@ function SaludDelAnimal({ animalId, pendientes, setPendientes }) {
         }}>+ Agregar vacuna, desparasitación…</button>
       ) : (
         <div style={{ background: '#fff', borderRadius: 8, padding: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
-          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1.3fr)', gap: 8 }}>
-            <label><span style={etiqueta}>Tipo</span>
-              <select value={nuevo.tipo} onChange={(e) => set('tipo', e.target.value)} style={estiloCampo}>
-                {TIPOS_CUIDADO.map((t) => <option key={t}>{t}</option>)}
-              </select>
-            </label>
-            <label><span style={etiqueta}>Detalle (opcional)</span>
-              <input value={nuevo.descripcion} onChange={(e) => set('descripcion', e.target.value)} placeholder="Ej. Rabia" style={estiloCampo} />
-            </label>
-          </div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 8 }}>
+          <label><span style={etiqueta}>Tipo</span>
+            <select value={nuevo.tipo} onChange={(e) => set('tipo', e.target.value)} style={estiloCampo}>
+              {TIPOS_CUIDADO.map((t) => <option key={t}>{t}</option>)}
+            </select>
+          </label>
+          <label><span style={etiqueta}>Detalle (opcional)</span>
+            <input value={nuevo.descripcion} onChange={(e) => set('descripcion', e.target.value)} placeholder={EJEMPLO_DETALLE[nuevo.tipo]} style={estiloCampo} />
+          </label>
+          <div style={{ display: 'grid', gridTemplateColumns: esUnicaVez(nuevo.tipo, nuevo.fecha) ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)', gap: 8 }}>
             <label><span style={etiqueta}>Se aplicó el</span>
               <input type="date" value={nuevo.fecha} onChange={(e) => set('fecha', e.target.value)} style={estiloCampo} />
             </label>
-            <label><span style={etiqueta}>Próxima fecha</span>
-              <input type="date" value={nuevo.proxima} onChange={(e) => set('proxima', e.target.value)} style={estiloCampo} />
-            </label>
+            {esUnicaVez(nuevo.tipo, nuevo.fecha) ? null : (
+              <label><span style={etiqueta}>Próxima fecha <span style={{ fontWeight: 400, color: 'var(--text-secondary)' }}>(opcional)</span></span>
+                <input type="date" value={nuevo.proxima} onChange={(e) => set('proxima', e.target.value)} style={estiloCampo} />
+              </label>
+            )}
           </div>
-          <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center' }}>
-            <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-secondary)' }}>Próxima en:</span>
-            {atajo('3 sem', 21)}{atajo('1 mes', 30)}{atajo('3 meses', 91)}{atajo('6 meses', 182)}{atajo('1 año', 365)}
-          </div>
+          {esUnicaVez(nuevo.tipo, nuevo.fecha) ? (
+            <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-secondary)' }}>La esterilización se hace una sola vez: no lleva próxima fecha.</span>
+          ) : (
+            <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center' }}>
+              <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-secondary)' }}>Próxima:</span>
+              <button type="button" onClick={() => set('proxima', '')} style={{
+                border: `1px solid ${nuevo.proxima ? 'var(--border-default)' : 'var(--action-primary)'}`, background: nuevo.proxima ? '#fff' : 'var(--surface-brand-soft)',
+                borderRadius: 999, padding: '3px 9px', fontSize: 'var(--text-2xs)', fontWeight: 600, color: 'var(--action-primary)', cursor: 'pointer', fontFamily: 'var(--font-body)',
+              }}>No se repite</button>
+              {atajo('3 sem', 21)}{atajo('1 mes', 30)}{atajo('3 meses', 91)}{atajo('6 meses', 182)}{atajo('1 año', 365)}
+            </div>
+          )}
           <div style={{ display: 'flex', gap: 8 }}>
             <button type="button" onClick={agregar} disabled={guardando} style={{
               flex: 1, border: 'none', background: 'var(--action-primary)', color: '#fff', borderRadius: 'var(--radius-button)', padding: '9px 12px',
