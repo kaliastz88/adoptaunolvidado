@@ -230,7 +230,15 @@ function SeccionSalud() {
     const dias = diasHasta(c.proxima);
     const pendiente = c.proxima && !c.completado;
     const color = !pendiente ? 'var(--text-secondary)' : dias < 0 ? 'var(--status-error)' : dias <= 7 ? 'var(--status-warning)' : 'var(--action-primary)';
-    const wa = c.contacto_telefono ? window.enlaceWhatsApp(c.contacto_telefono, mensajeRecordatorio(c, animal)) : '';
+    // Si el registro no trae contacto (por ejemplo, se capturó desde la ficha
+    // del perrito), se usa la familia de su adopción aprobada.
+    const sugerido = contactoSugerido(animal, solicitudes);
+    const contacto = c.contacto_telefono
+      ? { nombre: c.contacto_nombre, telefono: c.contacto_telefono }
+      : sugerido;
+    const wa = contacto.telefono
+      ? window.enlaceWhatsApp(contacto.telefono, mensajeRecordatorio({ ...c, contacto_nombre: contacto.nombre }, animal))
+      : '';
     return (
       <div style={{ display: 'flex', alignItems: 'center', gap: 14, padding: '14px 18px', borderTop: '1px solid var(--border-subtle)', flexWrap: 'wrap' }}>
         {conPerro ? (
@@ -243,7 +251,7 @@ function SeccionSalud() {
           </div>
           <div style={{ font: 'var(--font-caption)', color: 'var(--text-secondary)', marginTop: 3 }}>
             {c.fecha ? `Aplicada: ${window.fechaLegible(c.fecha)}` : 'Sin aplicar todavía'}
-            {c.contacto_nombre ? ` · Contacto: ${c.contacto_nombre}` : ''}
+            {contacto.nombre ? ` · Contacto: ${contacto.nombre}` : ''}
           </div>
         </div>
         {c.proxima ? (
@@ -335,4 +343,167 @@ function SeccionSalud() {
   );
 }
 
+// =============================================================================
+// «Vacunas y salud» dentro de la ficha del perrito (agregar y editar).
+//
+// Pedido de las fundadoras: registrar las fechas en el mismo lugar donde dan
+// de alta al perrito, sin ir a otra pestaña.
+//
+//   - Perrito que ya existe (tiene id): cada registro se guarda al momento.
+//   - Perrito nuevo: los registros se quedan en «pendientes» y AdminApp los
+//     guarda en cuanto el perrito se guarda y ya tiene id.
+// =============================================================================
+
+function registroVacio() {
+  return { tipo: 'Vacuna', descripcion: '', fecha: hoyISO(), proxima: '' };
+}
+
+function SaludDelAnimal({ animalId, pendientes, setPendientes }) {
+  const [registros, setRegistros] = React.useState([]);
+  const [nuevo, setNuevo] = React.useState(registroVacio());
+  const [abierto, setAbierto] = React.useState(false);
+  const [guardando, setGuardando] = React.useState(false);
+  const [error, setError] = React.useState('');
+
+  const cargar = React.useCallback(() => {
+    if (!animalId) { setRegistros([]); return; }
+    window.db.listCuidados()
+      .then((todos) => setRegistros(todos.filter((c) => c.animal_id === animalId)))
+      .catch((e) => setError(/health_records/.test(e.message) ? 'Falta crear la tabla de salud: corre supabase/evolutivos-diciembre.sql en Supabase.' : e.message));
+  }, [animalId]);
+
+  React.useEffect(() => { cargar(); }, [cargar]);
+  React.useEffect(() => { window.lucide && window.lucide.createIcons(); });
+
+  const lista = (animalId ? registros : pendientes)
+    .slice().sort((x, y) => (y.fecha || y.proxima || '').localeCompare(x.fecha || x.proxima || ''));
+  const set = (c, v) => setNuevo((n) => ({ ...n, [c]: v }));
+
+  async function agregar() {
+    if (!nuevo.fecha && !nuevo.proxima) { setError('Pon la fecha en que se aplicó, la próxima, o las dos.'); return; }
+    setError('');
+    if (!animalId) {
+      setPendientes((p) => p.concat({ ...nuevo, _tmp: String(Date.now()) }));
+    } else {
+      setGuardando(true);
+      try { await window.db.guardarCuidado({ ...nuevo, animal_id: animalId }); cargar(); }
+      catch (e) { setError(/health_records/.test(e.message) ? 'Falta crear la tabla de salud: corre supabase/evolutivos-diciembre.sql en Supabase.' : e.message); return; }
+      finally { setGuardando(false); }
+    }
+    setNuevo({ ...registroVacio(), tipo: nuevo.tipo });
+    setAbierto(false);
+  }
+
+  async function quitar(r) {
+    if (!animalId) { setPendientes((p) => p.filter((x) => x._tmp !== r._tmp)); return; }
+    if (!window.confirm('¿Borrar este registro?')) return;
+    try { await window.db.borrarCuidado(r.id); cargar(); } catch (e) { setError(e.message); }
+  }
+
+  const estiloCampo = { font: 'var(--font-body-sm)', fontFamily: 'var(--font-body)', padding: '9px 10px', borderRadius: 'var(--radius-input)', border: '1.5px solid var(--border-default)', background: '#fff', color: 'var(--text-primary)', width: '100%', minWidth: 0, boxSizing: 'border-box' };
+  const etiqueta = { fontSize: 'var(--text-2xs)', fontWeight: 700, color: 'var(--text-primary)', marginBottom: 4, display: 'block' };
+  const atajo = (texto, dias) => (
+    <button type="button" key={texto} onClick={() => set('proxima', sumarDias(nuevo.fecha || hoyISO(), dias))} style={{
+      border: '1px solid var(--border-default)', background: '#fff', borderRadius: 999, padding: '3px 9px',
+      fontSize: 'var(--text-2xs)', fontWeight: 600, color: 'var(--action-primary)', cursor: 'pointer', fontFamily: 'var(--font-body)',
+    }}>{texto}</button>
+  );
+
+  return (
+    <div id="salud-del-animal" style={{ background: 'var(--surface-alt)', borderRadius: 'var(--radius-sm)', padding: 16, scrollMarginTop: 12 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+        <i data-lucide="syringe" style={{ width: 18, height: 18, color: 'var(--action-primary)' }} />
+        <span style={{ font: 'var(--font-body-sm)', fontWeight: 700, color: 'var(--text-primary)' }}>Vacunas y salud</span>
+      </div>
+      <p style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-secondary)', margin: '0 0 12px' }}>
+        Vacunas, desparasitaciones, esterilización y revisiones, con su fecha y la próxima.
+        {!animalId ? ' Se guardan junto con el perrito.' : ''}
+      </p>
+
+      {lista.length === 0 ? (
+        <p style={{ fontSize: 'var(--text-sm)', color: 'var(--text-muted)', margin: '0 0 12px' }}>Sin registros todavía.</p>
+      ) : (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 12 }}>
+          {lista.map((r) => {
+            const dias = r.proxima && !r.completado ? diasHasta(r.proxima) : null;
+            return (
+              <div key={r.id || r._tmp} style={{ background: '#fff', borderRadius: 8, padding: '8px 10px', display: 'flex', alignItems: 'center', gap: 8 }}>
+                <i data-lucide={ICONO_CUIDADO[r.tipo] || 'clipboard-list'} style={{ width: 15, height: 15, color: 'var(--action-primary)', flexShrink: 0 }} />
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontSize: 'var(--text-sm)', fontWeight: 600, color: 'var(--text-primary)' }}>
+                    {r.tipo}{r.descripcion ? ` — ${r.descripcion}` : ''}
+                  </div>
+                  <div style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-secondary)' }}>
+                    {r.fecha ? `Aplicada: ${window.fechaLegible(r.fecha)}` : 'Sin aplicar'}
+                    {r.proxima ? ` · Próxima: ${window.fechaLegible(r.proxima)}` : ''}
+                    {dias !== null && dias < 0 ? <b style={{ color: 'var(--status-error)' }}> · vencida</b> : null}
+                  </div>
+                </div>
+                <button type="button" onClick={() => quitar(r)} aria-label="Borrar registro" title="Borrar"
+                  style={{ border: 'none', background: 'none', cursor: 'pointer', color: 'var(--text-muted)', padding: 4, display: 'flex' }}>
+                  <i data-lucide="x" style={{ width: 16, height: 16 }} />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {!abierto ? (
+        <button type="button" onClick={() => setAbierto(true)} style={{
+          border: '1.5px dashed var(--border-strong)', background: 'transparent', borderRadius: 8, padding: '9px 12px', width: '100%',
+          fontFamily: 'var(--font-body)', fontSize: 'var(--text-sm)', fontWeight: 700, color: 'var(--action-primary)', cursor: 'pointer',
+        }}>+ Agregar vacuna, desparasitación…</button>
+      ) : (
+        <div style={{ background: '#fff', borderRadius: 8, padding: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1.3fr)', gap: 8 }}>
+            <label><span style={etiqueta}>Tipo</span>
+              <select value={nuevo.tipo} onChange={(e) => set('tipo', e.target.value)} style={estiloCampo}>
+                {TIPOS_CUIDADO.map((t) => <option key={t}>{t}</option>)}
+              </select>
+            </label>
+            <label><span style={etiqueta}>Detalle (opcional)</span>
+              <input value={nuevo.descripcion} onChange={(e) => set('descripcion', e.target.value)} placeholder="Ej. Rabia" style={estiloCampo} />
+            </label>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: 8 }}>
+            <label><span style={etiqueta}>Se aplicó el</span>
+              <input type="date" value={nuevo.fecha} onChange={(e) => set('fecha', e.target.value)} style={estiloCampo} />
+            </label>
+            <label><span style={etiqueta}>Próxima fecha</span>
+              <input type="date" value={nuevo.proxima} onChange={(e) => set('proxima', e.target.value)} style={estiloCampo} />
+            </label>
+          </div>
+          <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center' }}>
+            <span style={{ fontSize: 'var(--text-2xs)', color: 'var(--text-secondary)' }}>Próxima en:</span>
+            {atajo('3 sem', 21)}{atajo('1 mes', 30)}{atajo('3 meses', 91)}{atajo('6 meses', 182)}{atajo('1 año', 365)}
+          </div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button type="button" onClick={agregar} disabled={guardando} style={{
+              flex: 1, border: 'none', background: 'var(--action-primary)', color: '#fff', borderRadius: 'var(--radius-button)', padding: '9px 12px',
+              fontFamily: 'var(--font-body)', fontSize: '0.75rem', fontWeight: 700, letterSpacing: '0.06em', textTransform: 'uppercase', cursor: 'pointer',
+            }}>{guardando ? 'Guardando…' : 'Agregar'}</button>
+            <button type="button" onClick={() => { setAbierto(false); setError(''); }} style={{
+              border: 'none', background: 'transparent', color: 'var(--text-secondary)', padding: '9px 12px', cursor: 'pointer',
+              fontFamily: 'var(--font-body)', fontSize: '0.75rem', fontWeight: 700, letterSpacing: '0.06em', textTransform: 'uppercase',
+            }}>Cancelar</button>
+          </div>
+        </div>
+      )}
+      {error ? <div style={{ marginTop: 10, fontSize: 'var(--text-sm)', color: 'var(--status-error)' }}>{error}</div> : null}
+    </div>
+  );
+}
+
+// Lo más urgente de un perrito: el pendiente vencido o más próximo dentro de
+// los próximos DIAS_PROXIMOS días. Lo usa la lista de Animales para mostrar el
+// aviso y el botón de recordatorio en la fila.
+function pendienteMasUrgente(animalId, cuidados) {
+  return (cuidados || [])
+    .filter((c) => c.animal_id === animalId && c.proxima && !c.completado && diasHasta(c.proxima) <= DIAS_PROXIMOS)
+    .sort((x, y) => x.proxima.localeCompare(y.proxima))[0] || null;
+}
+
 window.SeccionSalud = SeccionSalud;
+window.SaludDelAnimal = SaludDelAnimal;
+window.saludHelpers = { diasHasta, contactoSugerido, mensajeRecordatorio, pendienteMasUrgente, DIAS_PROXIMOS };

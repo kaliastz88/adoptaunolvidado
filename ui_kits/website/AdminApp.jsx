@@ -287,6 +287,14 @@ function AdminPanel({ acceso }) {
   const [borrando, setBorrando] = React.useState(false);
   const [cambiandoEstado, setCambiandoEstado] = React.useState('');
   const [cuentaAbierta, setCuentaAbierta] = React.useState(false);
+  // Vacunas y demás capturadas al dar de alta un perrito: se guardan en cuanto
+  // el perrito se guarda y ya tiene id.
+  const [saludPendiente, setSaludPendiente] = React.useState([]);
+  // Para los avisos de salud en la lista: los cuidados de todos los perritos y
+  // las solicitudes (de ahí sale el contacto de la familia adoptante).
+  const [cuidados, setCuidados] = React.useState([]);
+  const [solicitudesTodas, setSolicitudesTodas] = React.useState([]);
+  const [soloPendientes, setSoloPendientes] = React.useState(false);
 
   // Contabilidad de fotos huérfanas. Cada foto se sube al soltarla, antes de
   // saber si vas a guardar o cancelar, así que hay que recordar cuáles quedaron
@@ -315,6 +323,14 @@ function AdminPanel({ acceso }) {
 
   React.useEffect(() => { recargar(); }, [recargar]);
 
+  // Los avisos de salud no deben impedir que cargue la lista: si la tabla de
+  // salud todavía no existe, simplemente no hay avisos.
+  const recargarSalud = React.useCallback(() => {
+    window.db.listCuidados().then(setCuidados).catch(() => setCuidados([]));
+    window.db.listSolicitudes().then(setSolicitudesTodas).catch(() => setSolicitudesTodas([]));
+  }, []);
+  React.useEffect(() => { recargarSalud(); }, [recargarSalud]);
+
   // El aviso de solicitudes sin revisar se cuenta al entrar, no al abrir la
   // pestaña, porque su razón de ser es que se note sin tener que ir a buscarlo.
   React.useEffect(() => {
@@ -327,16 +343,25 @@ function AdminPanel({ acceso }) {
 
   function openNew() {
     setForm(emptyForm());
+    setSaludPendiente([]);
     subidas.current = [];
     fotoPrevia.current = [];
     setErrorForm('');
     setModalOpen(true);
   }
 
-  function openEdit(a) {
+  // Abre la ficha. Con enfocarSalud, baja directo a «Vacunas y salud».
+  function openEdit(a, enfocarSalud) {
+    if (enfocarSalud) {
+      setTimeout(() => {
+        const el = document.getElementById('salud-del-animal');
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 350);
+    }
     // Copia, no la misma referencia del arreglo: el formulario se edita campo
     // por campo y no debe tocar la fila que ya está en pantalla.
     setForm({ ...a });
+    setSaludPendiente([]);
     subidas.current = [];
     fotoPrevia.current = [a.photo_path, a.foto_familia_path].filter(Boolean);
     setErrorForm('');
@@ -345,6 +370,9 @@ function AdminPanel({ acceso }) {
 
   // Cancelar: ninguna de las fotos subidas en esta sesión quedó referenciada.
   function closeModal() {
+    // En la ficha de un perrito existente los cuidados se guardan al momento,
+    // así que al cerrar hay que refrescar los avisos de la lista.
+    recargarSalud();
     subidas.current.forEach((p) => window.db.deletePhoto(p));
     subidas.current = [];
     setModalOpen(false);
@@ -356,7 +384,18 @@ function AdminPanel({ acceso }) {
     setGuardando(true);
     setErrorForm('');
     try {
-      await window.db.saveAnimal(form);
+      const guardado = await window.db.saveAnimal(form);
+
+      // Registros de salud capturados al dar de alta: ahora que el perrito
+      // tiene id, se guardan. Si fallan, el perrito ya quedó guardado y se
+      // avisa en la lista en vez de perder el alta completa.
+      let fallaSalud = '';
+      for (const r of saludPendiente) {
+        try {
+          await window.db.guardarCuidado({ tipo: r.tipo, descripcion: r.descripcion, fecha: r.fecha, proxima: r.proxima, animal_id: guardado.id });
+        } catch (e) { fallaSalud = e.message; }
+      }
+      setSaludPendiente([]);
 
       // Ya está guardado: sobran las fotos subidas que no quedaron elegidas,
       // y la anterior si la reemplazaste o la quitaste.
@@ -371,6 +410,10 @@ function AdminPanel({ acceso }) {
 
       setModalOpen(false);
       await recargar();
+      recargarSalud();
+      if (fallaSalud) {
+        setErrorCarga(`${form.name} se guardó, pero sus vacunas no: ${/health_records/.test(fallaSalud) ? 'falta correr supabase/evolutivos-diciembre.sql en Supabase.' : fallaSalud}`);
+      }
     } catch (e) {
       setErrorForm(e.message);
     } finally {
@@ -409,11 +452,19 @@ function AdminPanel({ acceso }) {
     }
   }
 
+  // Lo más urgente de salud de cada perrito (vencido o en los próximos días).
+  const S = window.saludHelpers;
+  const pendientePor = {};
+  if (S) animals.forEach((a) => { const p = S.pendienteMasUrgente(a.id, cuidados); if (p) pendientePor[a.id] = p; });
+  const conPendientes = Object.keys(pendientePor).length;
+  const conVencidos = Object.values(pendientePor).filter((p) => S.diasHasta(p.proxima) < 0).length;
+
   const filtered = animals.filter((a) => {
     const matchesQuery = a.name.toLowerCase().includes(query.toLowerCase());
     const matchesSpecies = speciesFilter === 'Todas' || a.species === speciesFilter;
     const matchesStatus = statusFilter === 'Todos' || a.status === statusFilter;
-    return matchesQuery && matchesSpecies && matchesStatus;
+    const matchesSalud = !soloPendientes || !!pendientePor[a.id];
+    return matchesQuery && matchesSpecies && matchesStatus && matchesSalud;
   });
 
   // El conteo por estado se saca de la lista completa, no de la filtrada: sirve
@@ -421,10 +472,10 @@ function AdminPanel({ acceso }) {
   // filtro que se tenga puesto en ese momento.
   const conteo = { Disponible: 0, 'En proceso': 0, Adoptado: 0 };
   animals.forEach((a) => { if (conteo[a.status] !== undefined) conteo[a.status] += 1; });
-  const hayFiltro = query || speciesFilter !== 'Todas' || statusFilter !== 'Todos';
+  const hayFiltro = query || speciesFilter !== 'Todas' || statusFilter !== 'Todos' || soloPendientes;
 
   const statusTone = (s) => (s === 'Disponible' ? 'success' : s === 'En proceso' ? 'warning' : 'neutral');
-  const COLUMNAS = '1.4fr 0.8fr 0.8fr 0.8fr 0.9fr 1fr 0.8fr';
+  const COLUMNAS = '1.6fr 0.7fr 0.8fr 0.8fr 0.8fr 1fr 1fr';
 
   return (
     <div style={{ minHeight: '100vh', background: 'var(--surface-page)', fontFamily: 'var(--font-body)' }}>
@@ -517,7 +568,7 @@ function AdminPanel({ acceso }) {
           {hayFiltro ? (
             <div style={{ display: 'flex', alignItems: 'flex-end' }}>
               <Button variant="ghost" icon="rotate-ccw"
-                      onClick={() => { setQuery(''); setSpeciesFilter('Todas'); setStatusFilter('Todos'); }}>
+                      onClick={() => { setQuery(''); setSpeciesFilter('Todas'); setStatusFilter('Todos'); setSoloPendientes(false); }}>
                 Limpiar
               </Button>
             </div>
@@ -530,6 +581,23 @@ function AdminPanel({ acceso }) {
             <b>{conteo['En proceso']}</b> en proceso · <b>{conteo.Adoptado}</b> adoptados
             {hayFiltro ? <span style={{ color: 'var(--text-muted)' }}> · viendo {filtered.length}</span> : null}
           </p>
+        ) : null}
+
+        {!cargando && conPendientes > 0 ? (
+          <button onClick={() => setSoloPendientes((v) => !v)} style={{
+            display: 'flex', alignItems: 'center', gap: 10, width: '100%', textAlign: 'left', cursor: 'pointer',
+            margin: '0 0 14px', padding: '12px 16px', borderRadius: 'var(--radius-sm)', fontFamily: 'var(--font-body)',
+            border: `1.5px solid ${conVencidos ? 'var(--status-error)' : 'var(--amber-500)'}`,
+            background: soloPendientes ? (conVencidos ? 'var(--status-error-bg)' : 'var(--amber-50)') : '#fff',
+            color: 'var(--text-primary)', font: 'var(--font-body-sm)',
+          }}>
+            <i data-lucide="syringe" style={{ width: 18, height: 18, color: conVencidos ? 'var(--status-error)' : 'var(--amber-600)', flexShrink: 0 }} />
+            <span style={{ flex: 1 }}>
+              <b>{conPendientes} perrito{conPendientes === 1 ? '' : 's'} con vacunas o cuidados pendientes</b>
+              {conVencidos ? <span style={{ color: 'var(--status-error)', fontWeight: 700 }}> · {conVencidos} vencido{conVencidos === 1 ? '' : 's'}</span> : null}
+            </span>
+            <span style={{ fontWeight: 700, color: 'var(--action-primary)' }}>{soloPendientes ? 'Ver todos' : 'Ver solo esos'}</span>
+          </button>
         ) : null}
 
         <div style={{ background: '#fff', borderRadius: 'var(--radius-card)', boxShadow: 'var(--shadow-card)', overflow: 'hidden' }}>
@@ -549,7 +617,20 @@ function AdminPanel({ acceso }) {
                 <div style={{ width: 36, height: 36, borderRadius: 'var(--radius-pill)', background: 'var(--blue-100)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, backgroundImage: a.photo ? `url(${a.photo})` : 'none', backgroundSize: 'cover', backgroundPosition: a.photo_pos || 'center' }}>
                   {!a.photo ? <i data-lucide={a.species === 'Gato' ? 'cat' : 'dog'} style={{ width: 18, height: 18, color: 'var(--blue-500)' }} /> : null}
                 </div>
-                <span style={{ fontWeight: 600, color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis' }}>{a.name}</span>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontWeight: 600, color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis' }}>{a.name}</div>
+                  {pendientePor[a.id] ? (() => {
+                    const p = pendientePor[a.id];
+                    const d = S.diasHasta(p.proxima);
+                    const vencido = d < 0;
+                    return (
+                      <div style={{ fontSize: 'var(--text-2xs)', fontWeight: 700, color: vencido ? 'var(--status-error)' : 'var(--amber-600)', marginTop: 2 }}>
+                        {vencido ? '● ' : '○ '}{p.tipo}{p.descripcion ? ` (${p.descripcion})` : ''}{' '}
+                        {vencido ? `vencida hace ${-d} día${d === -1 ? '' : 's'}` : d === 0 ? 'es hoy' : `en ${d} día${d === 1 ? '' : 's'}`}
+                      </div>
+                    );
+                  })() : null}
+                </div>
               </div>
               <span style={{ color: 'var(--text-secondary)', font: 'var(--font-body-sm)' }}>{a.species}</span>
               <span style={{ color: 'var(--text-secondary)', font: 'var(--font-body-sm)' }}>{a.age}</span>
@@ -577,6 +658,25 @@ function AdminPanel({ acceso }) {
                 <button onClick={() => openEdit(a)} aria-label={`Editar a ${a.name}`} style={{ border: 'none', background: 'var(--surface-sunken)', width: 32, height: 32, borderRadius: 'var(--radius-pill)', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--action-primary)' }}>
                   <i data-lucide="pencil" style={{ width: 15, height: 15 }} />
                 </button>
+                {pendientePor[a.id] ? (() => {
+                  const p = pendientePor[a.id];
+                  const contacto = p.contacto_telefono ? { nombre: p.contacto_nombre, telefono: p.contacto_telefono } : S.contactoSugerido(a, solicitudesTodas);
+                  const wa = contacto.telefono ? window.enlaceWhatsApp(contacto.telefono, S.mensajeRecordatorio({ ...p, contacto_nombre: contacto.nombre }, a)) : '';
+                  const estilo = { border: 'none', width: 32, height: 32, borderRadius: 'var(--radius-pill)', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', textDecoration: 'none' };
+                  return wa ? (
+                    <a href={wa} target="_blank" rel="noopener noreferrer" aria-label={`Mandar recordatorio de ${a.name} por WhatsApp`}
+                       title={`Recordar por WhatsApp a ${contacto.nombre || 'su contacto'}`}
+                       style={{ ...estilo, background: '#25D366', color: '#08361b' }}>
+                      <i data-lucide="message-circle" style={{ width: 16, height: 16 }} />
+                    </a>
+                  ) : (
+                    <button onClick={() => openEdit(a, true)} aria-label={`Ver vacunas de ${a.name}`}
+                            title="Tiene un pendiente pero no hay a quién avisar: abre su ficha para revisarlo"
+                            style={{ ...estilo, background: 'var(--amber-50)', color: 'var(--amber-600)' }}>
+                      <i data-lucide="syringe" style={{ width: 15, height: 15 }} />
+                    </button>
+                  );
+                })() : null}
                 <button onClick={() => confirmDelete(a)} aria-label={`Eliminar a ${a.name}`} style={{ border: 'none', background: 'var(--surface-sunken)', width: 32, height: 32, borderRadius: 'var(--radius-pill)', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--terracotta-600)' }}>
                   <i data-lucide="trash-2" style={{ width: 15, height: 15 }} />
                 </button>
@@ -597,6 +697,8 @@ function AdminPanel({ acceso }) {
         guardando={guardando}
         error={errorForm}
         onUploadedPath={(p) => { subidas.current.push(p); }}
+        saludPendiente={saludPendiente}
+        setSaludPendiente={setSaludPendiente}
       />
       <MiCuentaModal
         open={cuentaAbierta}
@@ -1344,7 +1446,7 @@ function SeccionUsuarios({ yo }) {
 // Formulario
 // =============================================================================
 
-function AnimalFormModal({ open, form, setForm, onClose, onSave, guardando, error, onUploadedPath }) {
+function AnimalFormModal({ open, form, setForm, onClose, onSave, guardando, error, onUploadedPath, saludPendiente, setSaludPendiente }) {
   const { Modal, Input, Select, Button } = window.AdoptaUnOlvidadoDesignSystem_167478;
   const PhotoDropzone = window.PhotoDropzone;
 
@@ -1374,6 +1476,10 @@ function AnimalFormModal({ open, form, setForm, onClose, onSave, guardando, erro
         <Input label="Protocolo de salud" placeholder="Ej. Completo con vacunación y esterilización" value={form.salud} onChange={(e) => set('salud', e.target.value)} />
         <Input label="Estatus médico" placeholder="Ej. Saludable" value={form.estatus_medico} onChange={(e) => set('estatus_medico', e.target.value)} />
         <Input label="Video o publicación de Instagram (opcional)" placeholder="https://www.instagram.com/reel/..." value={form.instagram || ''} onChange={(e) => set('instagram', e.target.value)} />
+
+        {open ? (
+          <window.SaludDelAnimal animalId={form.id} pendientes={saludPendiente} setPendientes={setSaludPendiente} />
+        ) : null}
 
         {/* Solo para adoptados. Mostrarlo siempre alargaría el formulario con
             campos que no aplican al 70% de los perritos. */}
