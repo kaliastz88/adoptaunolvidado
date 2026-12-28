@@ -71,7 +71,9 @@ function Contacto() {
   const datos = [
     { icon: 'instagram', label: 'Instagram', value: window.REDES.usuario, href: window.REDES.instagram },
     { icon: 'mail', label: 'Correo', value: correo, href: correo ? 'mailto:' + correo : '' },
-    { icon: 'phone', label: 'Teléfono o WhatsApp', value: T('contacto.telefono', '') },
+    // Un clic abre WhatsApp con un saludo ya escrito.
+    { icon: 'message-circle', label: 'WhatsApp', value: T('contacto.telefono', ''),
+      href: window.enlaceWhatsApp(T('contacto.telefono', ''), '¡Hola! Les escribo desde la página de Adopta un Olvidado.') },
     { icon: 'map-pin', label: 'Ciudad', value: T('contacto.ciudad', 'Ciudad de México') },
   ].filter((c) => c.value);
 

@@ -267,8 +267,8 @@ function AdminPanel({ acceso }) {
   const [nuevasSolicitudes, setNuevasSolicitudes] = React.useState(0);
 
   const PESTANAS = esOwner
-    ? ['Animales', 'Fotos', 'Solicitudes', 'Alertas', 'Padrinos', 'Alianzas', 'Textos', 'Usuarios']
-    : ['Animales', 'Fotos', 'Solicitudes', 'Alertas', 'Padrinos', 'Alianzas', 'Textos'];
+    ? ['Animales', 'Salud', 'Fotos', 'Solicitudes', 'Alertas', 'Padrinos', 'Alianzas', 'Textos', 'Usuarios']
+    : ['Animales', 'Salud', 'Fotos', 'Solicitudes', 'Alertas', 'Padrinos', 'Alianzas', 'Textos'];
 
   const [animals, setAnimals] = React.useState([]);
   const [cargando, setCargando] = React.useState(true);
@@ -467,6 +467,7 @@ function AdminPanel({ acceso }) {
         : seccion === 'Textos' ? <SeccionTextos />
         : seccion === 'Fotos' ? <window.SeccionFotos />
         : seccion === 'Alertas' ? <window.SeccionAlertas />
+        : seccion === 'Salud' ? <window.SeccionSalud />
         : seccion === 'Padrinos' ? <SeccionPadrinos />
         : seccion === 'Alianzas' ? <SeccionAlianzas />
         : seccion === 'Solicitudes' ? <SeccionSolicitudes onContarNuevas={setNuevasSolicitudes} /> : (
@@ -476,7 +477,31 @@ function AdminPanel({ acceso }) {
             <span style={{ font: 'var(--font-eyebrow)', color: 'var(--action-primary)', textTransform: 'uppercase' }}>Adopta un Olvidado · Admin</span>
             <h1 style={{ font: 'var(--font-h2)', color: 'var(--text-primary)', margin: '8px 0 0' }}>Perros y gatos registrados</h1>
           </div>
-          <Button variant="cta" icon="plus" onClick={openNew}>Agregar animal</Button>
+          <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+            <Button variant="secondary" icon="download" disabled={animals.length === 0} onClick={() => window.descargarExcel(
+              hayFiltro ? 'Perritos (filtrados)' : 'Perritos',
+              filtered.slice().sort((a, b) => a.name.localeCompare(b.name, 'es')),
+              [
+                { titulo: 'Nombre', valor: (a) => a.name },
+                { titulo: 'Especie', valor: (a) => a.species },
+                { titulo: 'Estado', valor: (a) => a.status },
+                { titulo: 'Edad', valor: (a) => a.age },
+                { titulo: 'Tamaño', valor: (a) => a.size },
+                { titulo: 'Energía', valor: (a) => a.energy },
+                { titulo: 'Compatibilidad', valor: (a) => a.compat },
+                { titulo: 'Protocolo de salud', valor: (a) => a.salud },
+                { titulo: 'Estatus médico', valor: (a) => a.estatus_medico },
+                { titulo: 'Fecha de adopción', valor: (a) => a.fecha_adopcion },
+                { titulo: 'Instagram', valor: (a) => a.instagram },
+                { titulo: 'Biografía', valor: (a) => a.bio },
+                { titulo: 'Registrado', valor: (a) => (a.created_at || '').slice(0, 10) },
+                { titulo: 'Foto', valor: (a) => a.photo },
+              ],
+            )}>
+              Descargar Excel
+            </Button>
+            <Button variant="cta" icon="plus" onClick={openNew}>Agregar animal</Button>
+          </div>
         </div>
 
         {errorCarga ? (
@@ -689,9 +714,28 @@ function SeccionSolicitudes({ onContarNuevas }) {
         </div>
       ) : null}
 
-      <div style={{ marginBottom: 24, maxWidth: 260 }}>
-        <Select label="Filtrar por estado" value={filtro} onChange={(e) => setFiltro(e.target.value)}
-                options={['Todas', ...ESTADOS_SOLICITUD]} />
+      <div style={{ marginBottom: 24, display: 'flex', gap: 14, alignItems: 'flex-end', flexWrap: 'wrap' }}>
+        <div style={{ width: 260 }}>
+          <Select label="Filtrar por estado" value={filtro} onChange={(e) => setFiltro(e.target.value)}
+                  options={['Todas', ...ESTADOS_SOLICITUD]} />
+        </div>
+        <Button variant="secondary" icon="download" disabled={visibles.length === 0} onClick={() => window.descargarExcel(
+          filtro === 'Todas' ? 'Solicitudes de adopción' : `Solicitudes ${filtro}`,
+          visibles,
+          [
+            { titulo: 'Fecha', valor: (s) => (s.created_at || '').slice(0, 10) },
+            { titulo: 'Estado', valor: (s) => s.estado },
+            { titulo: 'Animal', valor: (s) => s.animal_nombre },
+            { titulo: 'Nombre', valor: (s) => s.nombre },
+            { titulo: 'Correo', valor: (s) => s.correo },
+            { titulo: 'Teléfono', valor: (s) => s.telefono },
+            { titulo: 'En alertas', valor: (s) => (window.buscarAlerta(alertas, s) ? 'Sí' : '') },
+          ].concat(PREGUNTAS.flatMap(([, campos]) => campos.filter(([c]) => c !== 'telefono' && c !== 'correo' && c !== 'nombre')
+            .map(([campo, pregunta]) => ({ titulo: pregunta, valor: (s) => s[campo] }))))
+          .concat([{ titulo: 'Notas del equipo', valor: (s) => s.notas }]),
+        )}>
+          Descargar Excel
+        </Button>
       </div>
 
       {visibles.length === 0 ? (
@@ -750,6 +794,12 @@ function SeccionSolicitudes({ onContarNuevas }) {
                       <a href={`tel:${s.telefono.replace(/\s/g, '')}`} style={{ textDecoration: 'none' }}>
                         <Button size="sm" variant="secondary" icon="phone">Llamarle</Button>
                       </a>
+                      {window.enlaceWhatsApp(s.telefono) ? (
+                        <a href={window.enlaceWhatsApp(s.telefono, `¡Hola ${s.nombre.split(' ')[0]}! Te escribimos de Adopta un Olvidado por tu solicitud para adoptar a ${s.animal_nombre || 'uno de nuestros rescatados'}. 🐾`)}
+                           target="_blank" rel="noopener noreferrer" style={{ textDecoration: 'none' }}>
+                          <Button size="sm" variant="secondary" icon="message-circle">WhatsApp</Button>
+                        </a>
+                      ) : null}
                       {ESTADOS_SOLICITUD.filter((e) => e !== s.estado && e !== 'nueva').map((e) => (
                         <Button key={e} size="sm" variant={e === 'aprobada' ? 'primary' : 'ghost'}
                                 disabled={ocupada === s.id} onClick={() => cambiarEstado(s, e)}>
@@ -1323,6 +1373,7 @@ function AnimalFormModal({ open, form, setForm, onClose, onSave, guardando, erro
         <Input label="Compatibilidad" placeholder="Ej. Niños, otros perros" value={form.compat} onChange={(e) => set('compat', e.target.value)} />
         <Input label="Protocolo de salud" placeholder="Ej. Completo con vacunación y esterilización" value={form.salud} onChange={(e) => set('salud', e.target.value)} />
         <Input label="Estatus médico" placeholder="Ej. Saludable" value={form.estatus_medico} onChange={(e) => set('estatus_medico', e.target.value)} />
+        <Input label="Video o publicación de Instagram (opcional)" placeholder="https://www.instagram.com/reel/..." value={form.instagram || ''} onChange={(e) => set('instagram', e.target.value)} />
 
         {/* Solo para adoptados. Mostrarlo siempre alargaría el formulario con
             campos que no aplican al 70% de los perritos. */}

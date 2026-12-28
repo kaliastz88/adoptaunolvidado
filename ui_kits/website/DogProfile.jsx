@@ -101,6 +101,24 @@ function DogProfile({ dog, onBack, onAdoptar, onApadrinar }) {
             </Button>
             <Button variant="sponsor" icon="hand-heart" onClick={() => onApadrinar(dog)}>Apadrinar</Button>
           </div>
+
+          {/* Su video en Instagram (se pega el enlace en el panel) y una forma
+              rápida de preguntar por él por WhatsApp. */}
+          {dog.instagram || window.enlaceWhatsApp(T('contacto.telefono', '')) ? (
+            <div style={{ display: 'flex', gap: 18, flexWrap: 'wrap', marginTop: 20 }}>
+              {dog.instagram ? (
+                <a href={dog.instagram} target="_blank" rel="noopener noreferrer" style={{ display: 'inline-flex', alignItems: 'center', gap: 8, font: 'var(--font-body-sm)', fontWeight: 700, color: 'var(--action-primary)' }}>
+                  <i data-lucide="instagram" style={{ width: 18, height: 18 }} /> Mira su video en Instagram
+                </a>
+              ) : null}
+              {window.enlaceWhatsApp(T('contacto.telefono', '')) ? (
+                <a href={window.enlaceWhatsApp(T('contacto.telefono', ''), `¡Hola! Me gustaría saber más sobre ${dog.name}.`)} target="_blank" rel="noopener noreferrer"
+                   style={{ display: 'inline-flex', alignItems: 'center', gap: 8, font: 'var(--font-body-sm)', fontWeight: 700, color: 'var(--action-primary)' }}>
+                  <i data-lucide="message-circle" style={{ width: 18, height: 18 }} /> Pregunta por {dog.name} por WhatsApp
+                </a>
+              ) : null}
+            </div>
+          ) : null}
         </div>
       </div>
     </Seccion>

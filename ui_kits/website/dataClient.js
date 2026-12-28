@@ -37,6 +37,7 @@
       cambiarEstadoAlianza: falla, borrarAlianza: falla,
       listFotos: falla, guardarFoto: falla, borrarFoto: falla,
       listAlertas: falla, guardarAlerta: falla, borrarAlerta: falla,
+      listCuidados: falla, guardarCuidado: falla, borrarCuidado: falla,
       onAuthChange: function () { return function () {}; },
     };
   }
@@ -92,10 +93,18 @@
               'foto_familia', 'foto_familia_path', 'foto_familia_pos',
               'historia_final', 'fecha_adopcion'];
 
+  // Columnas agregadas después (evolutivos-diciembre.sql). Solo se mandan si el
+  // formulario las trae, para que guardar siga funcionando aunque la base
+  // todavía no tenga la columna.
+  var CAMPOS_OPCIONALES = ['instagram'];
+
   function soloCamposDeTabla(form) {
     var fila = {};
     CAMPOS.forEach(function (c) {
       fila[c] = form[c] == null ? '' : form[c];
+    });
+    CAMPOS_OPCIONALES.forEach(function (c) {
+      if (Object.prototype.hasOwnProperty.call(form, c)) fila[c] = form[c] == null ? '' : form[c];
     });
     return fila;
   }
@@ -470,6 +479,44 @@
             throw new Error('No se pudo eliminar la foto. Vuelve a iniciar sesión.');
           }
           if (foto.photo_path) return window.db.deletePhoto(foto.photo_path);
+        });
+    },
+
+    // --- Cuidados de salud (solo equipo) -------------------------------------
+
+    listCuidados: function () {
+      return sb
+        .from('health_records')
+        .select('*')
+        .order('proxima', { ascending: true, nullsFirst: false })
+        .order('fecha', { ascending: false })
+        .then(desempacar);
+    },
+
+    guardarCuidado: function (form) {
+      var fila = {};
+      ['animal_id', 'tipo', 'descripcion', 'fecha', 'proxima', 'completado',
+       'contacto_nombre', 'contacto_telefono', 'notas']
+        .forEach(function (c) {
+          if (form[c] === undefined) return;
+          // Una fecha vacía se guarda como «sin fecha», no como texto vacío.
+          fila[c] = (c === 'fecha' || c === 'proxima') && !form[c] ? null : form[c];
+        });
+      var q = form.id
+        ? sb.from('health_records').update(fila).eq('id', form.id).select().single()
+        : sb.from('health_records').insert(fila).select().single();
+      return q.then(desempacar);
+    },
+
+    borrarCuidado: function (id) {
+      return sb
+        .from('health_records')
+        .delete()
+        .eq('id', id)
+        .select()
+        .then(desempacar)
+        .then(function (filas) {
+          if (!filas || filas.length === 0) throw new Error('No se pudo eliminar. Vuelve a iniciar sesión.');
         });
     },
 
